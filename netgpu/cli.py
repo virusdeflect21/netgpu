@@ -50,6 +50,12 @@ def main(argv=None) -> int:
     p = subs.add_parser("benchmark", help="Run a simple remote matrix-multiplication benchmark")
     p.add_argument("--size", type=int, default=512); p.add_argument("--repeat", type=int, default=3)
     subs.add_parser("doctor", help="Check optional dependencies and local GPU visibility")
+    subs.add_parser("local", help="Show auto-detected local fallback accelerator (JSON)")
+    p = subs.add_parser("reconnect", help="Re-verify the saved connection with exponential backoff")
+    p.add_argument("--retries", type=int, default=5)
+    p = subs.add_parser("run", help="Run a Python script with NetGPU env configured (NETGPU_CONNECTION_STRING, NETGPU_MODE)")
+    p.add_argument("--mode", default="local_fallback", choices=["remote_max", "local_fallback", "local_only", "auto"])
+    p.add_argument("cmd", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     try:
         if args.command == "serve":
@@ -74,12 +80,21 @@ def main(argv=None) -> int:
             try: path.unlink()
             except FileNotFoundError: pass
             print("Saved connection removed"); return 0
-        if args.command == "doctor":
-            try:
-                import torch
-                local = {"torch": torch.__version__, "cuda_available": torch.cuda.is_available(), "cuda_device_count": torch.cuda.device_count()}
-            except Exception as exc: local = {"torch": "not installed", "detail": str(exc)}
-            print(json.dumps({"python": sys.version.split()[0], "local": local}, indent=2)); return 0
+        if args.command in ("doctor", "local"):
+            from .local import detect
+            print(json.dumps({"python": sys.version.split()[0], "local": detect()}, indent=2)); return 0
+        if args.command == "reconnect":
+            from .hybrid import HybridSession
+            sess = HybridSession(_connection_value(), mode="local_fallback", max_retries=args.retries)
+            ok = sess.client is not None or sess.reconnect()
+            print(json.dumps(sess.status(), indent=2, default=str)); return 0 if ok else 3
+        if args.command == "run":
+            import os, subprocess
+            if not args.cmd: parser.error("run needs a command, e.g. netgpu run python train.py")
+            env = dict(os.environ, NETGPU_MODE=args.mode)
+            try: env["NETGPU_CONNECTION_STRING"] = _connection_value()
+            except Exception: pass
+            return subprocess.call(args.cmd, env=env)
         if args.command == "benchmark":
             import time
             import numpy as np

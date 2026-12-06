@@ -1,25 +1,30 @@
-# NetGPU Python API
+# NetGPU 0.2.0 API
 
-## Connection
+## Remote client
 
-`netgpu.connect(connection_string, timeout=30.0)` parses an `ngpu1:` connection string, checks the pinned TLS certificate and authenticates with the server. It returns a `Client`. `netgpu.disconnect()` closes the default module-level session. `netgpu.list_devices()` returns dictionaries with device index/name, memory totals/free/used, backend and available precision metadata where detected. `netgpu.status()` reports the current server device inventory and stored client preferences.
+`netgpu.connect(connection_string, timeout=30.0)` verifies the pinned TLS certificate and bearer authentication, then returns a `Client`. The module-level `netgpu.tensor(data, device=0)` and `netgpu.zeros(shape, dtype="float32", device=0)` use the current module-level connection. `netgpu.list_devices()` returns remote device metadata. The `netgpu.cuda` facade reports remote NVIDIA inventory and is not `torch.cuda`.
 
-## Device information
+`RemoteTensor` supports `+`, `-`, `*`, `/`, 2-D `@`, `.relu()`, `.tanh()`, `.numpy()`/`.cpu()`, `.item()`, and `.release()`. One tensor transfer is limited to 32 MiB. The downloaded value is a local NumPy array. `RemoteTensor` is not integrated with PyTorch autograd or `torch.device`.
 
-`netgpu.cuda.device_count()`, `get_device_name(index)`, `get_device_properties(index)` and `mem_get_info(index)` query the remote server. `mem_get_info` returns `(free_bytes, total_bytes)`. This intentionally is not `torch.cuda` and does not create a device in Windows Device Manager.
+## Local device detection
 
-## Remote tensors
+`netgpu.local_devices()` returns the detected local execution backend: PyTorch CUDA if available, otherwise PyTorch CPU if installed, otherwise NumPy CPU. When available, `nvidia-smi` adds telemetry. An NVIDIA inventory alone does not mean that local CUDA execution works; install CUDA-enabled PyTorch to use a local NVIDIA GPU.
 
-`netgpu.tensor(data, device=0)` uploads a numeric array. `netgpu.zeros(shape, dtype="float32", device=0)` allocates on the remote backend. `RemoteTensor` has `shape`, `dtype`, and `device` metadata and supports `+`, `-`, `*`, `/`, `@`, `.relu()` and `.tanh()`. Binary operations accept another handle from the same client or a finite scalar. `.numpy()` and `.cpu()` download an immutable NumPy array; `.item()` downloads a scalar; `.release()` deletes a handle. A `RemoteTensor` is not a `torch.Tensor` and does not support autograd.
+## Hybrid sessions
 
-## Configuration
+`netgpu.hybrid(connection_string=None, mode="local_fallback", **kwargs)` returns a `HybridSession`. The connection may also come from `NETGPU_CONNECTION_STRING`. Supported modes:
 
-`netgpu.configure(**options)` stores preference fields (`mode`, `local_device`, `remote_device`, `failover`, `local_cache_gb`, `ram_cache_gb`, `checkpoint_interval`, `reconnect`). In 0.1.0 these are descriptive settings only. Failover, cache allocation, checkpointing and reconnect policy are not implemented.
+- `remote_max`: attempt remote work and raise after the configured remote retry attempts rather than silently switching to local execution.
+- `local_fallback`: prefer remote and recompute a supported tensor expression locally after a transport connection failure.
+- `local_only`: execute locally without contacting the server.
+- `auto`: execute small expressions locally to avoid network round trips and use the remote service otherwise.
 
-## Server
+`HybridSession.tensor(data)` creates a `HybridTensor`. It retains the source data and expression lineage in client process memory. Supported operations are arithmetic, compatible 2-D matrix multiplication, ReLU, and tanh. `.numpy()` returns the current local or remote result. The `where` attribute indicates `remote` or the local backend used. `session.status()` returns mode and connection health counters/history.
 
-`netgpu.serve(host="0.0.0.0", port=8765, token=None, certfile=None, keyfile=None, state_dir=None, advertised_host=None)` starts a blocking TLS HTTPS server. The CLI exposes the same options as `netgpu serve --help`. A generated temporary certificate and random bearer token are used if none are supplied.
+This is best-effort recomputation, not durable checkpointing. It does not preserve remote-only tensors, optimizer/model state, arbitrary programs, RNG state, or CUDA context. Local RAM/VRAM usage is not quota-managed by a disk-backed checkpoint service. Server-side validation errors are not interpreted as network outages.
+
+`netgpu.configure(**options)` stores client preference fields and returns the resulting preference dictionary. Accepted keys are `mode`, `local_device`, `remote_device`, `failover`, `local_cache_gb`, `ram_cache_gb`, `checkpoint_interval`, and `reconnect`. These preferences do not create a cache, implement checkpointing, or control failover; select actual execution behavior with `netgpu.hybrid(..., mode=...)`.
 
 ## CLI
 
-Commands: `serve`, `connect`, `devices`, `status`, `disconnect`, `benchmark` and `doctor`. `netgpu connect <connection-string>` validates and saves the private string for later CLI processes. Set `NETGPU_CONNECTION_STRING` to override the saved value. `netgpu disconnect` deletes the saved credential.
+Commands include `serve`, `connect`, `devices`, `status`, `disconnect`, `benchmark`, `doctor`, `local`, `reconnect`, and `run`. `connect` saves the bearer connection string for later commands; keep the local config private. `run` sets `NETGPU_MODE` and, if configured, `NETGPU_CONNECTION_STRING`, then starts the supplied command locally. The script must explicitly use the hybrid API; `run` does not intercept CUDA or remotely execute the process.

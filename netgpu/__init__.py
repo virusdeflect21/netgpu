@@ -19,7 +19,7 @@ import numpy as np
 
 from .transport import ConnectionInfo, NetGPUConnectionError, NetGPUError, RemoteError, request
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 _client: "Client | None" = None
 _config: dict[str, Any] = {}
 _lock = threading.RLock()
@@ -195,8 +195,22 @@ class _CudaInfo:
 
 cuda = _CudaInfo()
 
+def local_devices() -> dict[str, Any]:
+    """Auto-detect local compute (CUDA GPU via PyTorch, else CPU) used for fallback."""
+    from .local import detect
+    return detect()
+
+
+def hybrid(connection_string: str | None = None, *, mode: str = "local_fallback", **kwargs: Any):
+    """Open a hybrid session with best-effort local replay for supported expressions."""
+    from .hybrid import HybridSession
+    connection_string = connection_string or os.environ.get("NETGPU_CONNECTION_STRING")
+    mode = os.environ.get("NETGPU_MODE", mode) if mode == "local_fallback" else mode
+    return HybridSession(connection_string, mode=mode, **kwargs)
+
+
 # Public exception types.
-__all__ = ["connect", "disconnect", "list_devices", "tensor", "zeros", "configure", "status", "serve", "cuda", "Client", "RemoteTensor", "NetGPUError", "NetGPUConnectionError", "RemoteError"]
+__all__ = ["connect", "disconnect", "list_devices", "tensor", "zeros", "configure", "status", "serve", "cuda", "local_devices", "hybrid", "Client", "RemoteTensor", "NetGPUError", "NetGPUConnectionError", "RemoteError"]
 
 
 def serve(**kwargs: Any) -> None:

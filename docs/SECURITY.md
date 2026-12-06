@@ -10,6 +10,8 @@ The connection string contains the bearer token and certificate pin. Anyone who 
 
 The CLI saves the connection string under the current user's configuration directory so later commands can reuse it. POSIX file permissions are set to owner-only. Windows ACLs are not explicitly hardened by this release; use a private Windows user profile and remove the saved file with `netgpu disconnect` when no longer needed.
 
+The hybrid API retains source arrays and supported expression lineage in the client process so it can replay them locally after a transport failure. These arrays may contain sensitive data and remain in memory until the session/process releases them; do not use hybrid mode with data that should not be retained on the client. This is not a durable checkpoint.
+
 The temporary certificate is written to `~/.netgpu` with its private key restricted to the current user and expires after 30 days. Protect that directory and the machine. To rotate credentials, stop the server and restart it with a new token/certificate; previously issued connection strings then stop working. For public deployment, use a properly managed host and firewall, keep drivers/PyTorch updated, and treat notebooks as ephemeral environments.
 
 Do not expose an arbitrary public port without understanding the risk. Run the service only on a trusted host, use an authorized HTTPS ingress mechanism, and share the connection string privately. Notebook provider usage rules and networking availability are not changed by NetGPU.

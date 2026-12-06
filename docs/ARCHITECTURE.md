@@ -1,27 +1,29 @@
 # NetGPU architecture and compatibility
 
-## Data path
+## Remote protocol
 
-The client uses HTTPS POST requests to `/v1/call`. Each request has a random request identifier, a client session identifier, an operation name and JSON parameters. The server verifies a bearer token using constant-time comparison. The client pins the SHA-256 digest of the server's DER-encoded TLS certificate. HTTPS is mandatory in the connection-string parser.
+The client uses HTTPS POST requests to `/v1/call`. Each request has a request identifier, client session identifier, operation name, and JSON parameters. The server checks a bearer token; the client pins the SHA-256 digest of the server's DER-encoded certificate. Connection strings require HTTPS.
 
-Input arrays are encoded as NumPy `.npy` payloads with object arrays disabled; they are carried inside JSON as base64. A single tensor transfer is limited to 32 MiB because the first protocol uses bounded JSON requests/responses and has no chunked transfer support. The server validates payload size, rank and numeric dtype before converting the array to a PyTorch tensor on a CUDA device, if CUDA-enabled PyTorch is available. Otherwise, it uses NumPy on CPU, reported explicitly. GPU tensor handles and intermediate outputs stay in the server process. Only `.numpy()`/`.cpu()` reads tensor data back.
+Numeric arrays are serialized as NumPy `.npy` data with object arrays disabled, then base64 encoded in JSON. A tensor transfer is limited to 32 MiB. The server validates size, dtype, and rank before converting arrays to server-side PyTorch CUDA tensors when available. Otherwise, protocol operations use the CPU backend. Handles and intermediate results remain in server memory until fetched or released. A process restart loses all remote handles.
 
-Each operation is selected from a fixed allowlist. Request results are deduplicated by session and request ID in a bounded in-memory cache. Handles are random, are scoped to the creating session, and are lost when the server process exits. `session.close` removes only that session's handles. This is process-local state, not durable recovery or a distributed transaction log.
+The server accepts only an allowlist of tensor operations. Requests and tensor sizes are bounded, and handles are scoped to a client session. Transport is synchronous; there is no graph batching, chunked transfer, QUIC, or gRPC transport in this release.
 
-## Actual supported API
+## Local device detection
 
-The native Python API can discover server devices and create numeric arrays or zero tensors. It supports binary arithmetic, matrix multiplication, ReLU, tanh, shape/dtype metadata, result fetch and handle release. Device metadata on the CUDA path is read from `torch.cuda.get_device_properties` and `torch.cuda.mem_get_info`. If PyTorch CUDA is unavailable, the service may query `nvidia-smi` for limited inventory; computation still uses CPU in that case.
+`netgpu.local_devices()` checks for a CUDA-enabled PyTorch runtime first and reports device properties and memory from PyTorch. It may add telemetry returned by `nvidia-smi`. If CUDA PyTorch is not available, it reports PyTorch CPU or NumPy CPU as the execution backend. An `nvidia-smi` inventory without usable PyTorch CUDA does not mean NetGPU can execute local operations on that GPU.
 
-Transport operations are synchronous and usually one HTTP round trip per operation. Tensor handles avoid retransmitting intermediate arrays, but there is no graph batching, QUIC, gRPC, async scheduler or adaptive transfer logic in 0.1.0.
+## Hybrid tensor execution
 
-## Why a Python wrapper is not a Windows GPU
+`netgpu.hybrid()` creates a `HybridSession`. A `HybridTensor` stores its source array or an expression node referencing parent tensors and an operation. Remote execution materializes those nodes as remote tensor handles. The same expression can be evaluated by `LocalEngine` using local PyTorch CUDA, PyTorch CPU, or NumPy CPU. When the remote operation raises a transport connection error, `local_fallback` and `auto` can materialize/replay the lineage locally. `remote_max` retries and raises instead of silently changing execution location. `local_only` avoids the network; `auto` executes small expressions locally.
 
-`torch.device("netgpu:0")` only parses a device string; it does not install tensor allocators, storage, kernel dispatch, streams, events, autograd rules, or native driver integration. NetGPU 0.1.0 therefore provides neither a PyTorch PrivateUse1 backend nor transparent CUDA interception. For the same reason it cannot make existing Windows applications or games see the remote GPU. A real Windows virtual device would need a dedicated, signed driver and device/runtime integration, outside this Python package.
+This replay is a limited form of recomputation, not transparent state failover. Input arrays and expression lineage remain in client process memory. It only supports the operations implemented by `HybridTensor` and `LocalEngine`, and the source arrays may consume significant RAM. There is no configurable cache quota or disk checkpoint. A local allocation can fail from insufficient GPU or system memory. A `RemoteError` from server validation or unsupported operation is not interpreted as a connectivity failure.
 
-## Failover and checkpoint boundary
+After the remote server restarts, old server handles are lost. A hybrid tensor can be reconstructed from client-retained lineage when later used, but the former server process is not resumed. This does not restore optimizer state, arbitrary Python execution, RNG state, CUDA streams/contexts, or tensors that were only present remotely. Users must validate numerical tolerances and workload semantics.
 
-The client does not migrate live allocations or in-flight CUDA contexts. If the connection is lost, tensors on the server cannot be recovered unless explicitly fetched or independently checkpointed. In this version operations are not durable, and `configure(failover=True)` merely stores a user preference—it does not implement failover. Workload continuation, optimizer-state replication, automatic local-GPU fallback, local tensor cache and checkpoint recovery are not implemented.
+## PyTorch and graphics boundary
+
+The client `RemoteTensor` is not a `torch.Tensor`. This package does not register a PyTorch PrivateUse1 backend, autograd rules, local CUDA allocator, or Windows driver. `torch.device("netgpu:0")`, direct PyTorch module placement, transparent CUDA interception, and existing Windows applications/games are not supported.
 
 ## Research background
 
-The researched comparison of SCUDA, rCUDA, Cricket, PyTorch RPC and PrivateUse1 is in `docs/RESEARCH.md`. These technologies do not make a thin Python facade equivalent to a virtual GPU driver.
+See `docs/RESEARCH.md` for the reviewed approaches SCUDA, rCUDA, Cricket, PyTorch RPC, and PrivateUse1. Their existence does not make a Python facade equivalent to a virtual device driver.

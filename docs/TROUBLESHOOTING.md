@@ -26,4 +26,4 @@ The GUI is optional and uses Python's Tkinter. Install a Python distribution tha
 
 ## Tensor handle is unavailable
 
-Handles are in-memory and tied to the session that created them. They disappear when the server exits, when the client closes its session, or when a tensor is released. There is no remote checkpoint restore in 0.1.0.
+Remote handles are in-memory and tied to the session that created them. They disappear when the server exits, when the client closes its session, or when a tensor is released. In hybrid mode, a later supported operation may replay an expression from client-retained inputs; this is not a durable remote checkpoint or restoration of arbitrary model/training state.
